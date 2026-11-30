@@ -74,7 +74,7 @@ Coming soon.
 
 ## Roadmap
 
-- [ ] Project setup
+- [x] Project setup
 - [ ] Document ingestion pipeline
 - [ ] Financial calculation engine
 - [ ] Rule-based risk engine
