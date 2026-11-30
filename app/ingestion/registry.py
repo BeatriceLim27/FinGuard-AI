@@ -1,4 +1,3 @@
-
 """Document discovery, classification and registration for FinGuard AI."""
 
 import csv
@@ -6,7 +5,11 @@ import hashlib
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-
+from app.ingestion.provenance import (
+    PROVENANCE_FIELDS,
+    load_source_manifest,
+    get_document_provenance,
+)
 
 # Resolve the project root without hardcoding a local file path.
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -18,6 +21,10 @@ DOCUMENT_DIRECTORIES = [
 
 REGISTRY_PATH = (
     PROJECT_ROOT / "data" / "processed" / "document_registry.csv"
+)
+
+SOURCE_MANIFEST_PATH = (
+    PROJECT_ROOT / "data" / "source_manifest.csv"
 )
 
 COMPANIES = {
@@ -36,8 +43,7 @@ REGISTRY_FIELDS = [
     "relative_path",
     "file_size_bytes",
     "sha256",
-    "source_url",
-    "publication_date",
+    *PROVENANCE_FIELDS,
     "registered_at",
     "classification_status",
     "is_duplicate",
@@ -148,18 +154,46 @@ def classify_document(file_path):
         "classification_status": classification_status,
     }
 
-
-def build_registry(documents, project_root=PROJECT_ROOT):
-    """Create document records and identify exact duplicates."""
+def build_registry(
+    documents,
+    project_root=PROJECT_ROOT,
+    sources=None,
+):
+    """Create document records with source provenance."""
 
     records = []
     seen_hashes = {}
 
-    registered_at = datetime.now(timezone.utc).isoformat()
+    if sources is None:
+        sources = {}
+
+    # Count filenames to avoid ambiguous source matching.
+    filename_counts = {}
+
+    for file_path in documents:
+        filename_counts[file_path.name] = (
+            filename_counts.get(file_path.name, 0) + 1
+        )
+
+    registered_at = datetime.now(
+        timezone.utc
+    ).isoformat()
 
     for file_path in documents:
         file_hash = calculate_sha256(file_path)
         metadata = classify_document(file_path)
+
+        if filename_counts[file_path.name] > 1:
+            provenance = get_document_provenance(
+                file_path.name, {}
+            )
+            provenance["provenance_status"] = (
+                "ambiguous_filename"
+            )
+        else:
+            provenance = get_document_provenance(
+                file_path.name, sources
+            )
 
         document_id = f"doc_{file_hash}"
 
@@ -174,8 +208,7 @@ def build_registry(documents, project_root=PROJECT_ROOT):
             ).as_posix(),
             "file_size_bytes": file_path.stat().st_size,
             "sha256": file_hash,
-            "source_url": "",
-            "publication_date": "",
+            **provenance,
             "registered_at": registered_at,
             "is_duplicate": bool(duplicate_of),
             "duplicate_of": duplicate_of,
@@ -187,7 +220,6 @@ def build_registry(documents, project_root=PROJECT_ROOT):
         records.append(record)
 
     return records
-
 
 def save_registry(records, output_path):
     """Save document records as a CSV file."""
@@ -208,20 +240,33 @@ def save_registry(records, output_path):
         writer.writerows(records)
 
 
+
 def main():
     """Run the document registration workflow."""
 
     documents = discover_documents(DOCUMENT_DIRECTORIES)
-    records = build_registry(documents)
+
+    sources = load_source_manifest(SOURCE_MANIFEST_PATH)
+
+    records = build_registry(
+        documents,
+        sources=sources,
+    )
 
     save_registry(records, REGISTRY_PATH)
 
     duplicate_count = sum(
-        record["is_duplicate"] for record in records
+        record["is_duplicate"]
+        for record in records
     )
 
     review_count = sum(
         record["classification_status"] == "needs_review"
+        for record in records
+    )
+
+    source_count = sum(
+        bool(record["source_url"])
         for record in records
     )
 
@@ -240,6 +285,11 @@ def main():
     print(f"Unique documents: {len(records) - duplicate_count}")
     print(f"Exact duplicates: {duplicate_count}")
     print(f"Classifications requiring review: {review_count}")
+    print(f"Documents with source URLs: {source_count}")
+    print(
+        f"Documents without source URLs: "
+        f"{len(records) - source_count}"
+    )
     print(f"Registry saved to: {REGISTRY_PATH}")
 
 
